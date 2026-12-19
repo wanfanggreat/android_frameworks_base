@@ -283,6 +283,7 @@ import android.util.SparseArray;
 import android.util.SparseIntArray;
 import android.view.Display;
 import android.view.KeyEvent;
+import android.view.Surface;
 import android.view.accessibility.AccessibilityManager;
 import android.widget.Toast;
 
@@ -311,6 +312,7 @@ import com.android.server.pm.permission.PermissionManagerServiceInternal;
 import com.android.server.pm.pkg.PackageState;
 import com.android.server.utils.EventLogger;
 import com.android.server.wm.ActivityTaskManagerInternal;
+import com.android.server.wm.AudioOrientationEventListener;
 
 import java.io.FileDescriptor;
 import java.io.PrintWriter;
@@ -530,6 +532,7 @@ public class AudioService extends IAudioService.Stub
     private static final int MSG_DISPATCH_DEVICE_VOLUME_BEHAVIOR = 47;
     private static final int MSG_ROTATION_UPDATE = 48;
     private static final int MSG_FOLD_UPDATE = 49;
+    private static final int MSG_GSENSOR_ROTATION_UPDATE = 53;
     private static final int MSG_RESET_SPATIALIZER = 50;
     private static final int MSG_NO_LOG_FOR_PLAYER_I = 51;
     private static final int MSG_DISPATCH_PREFERRED_MIXER_ATTRIBUTES = 52;
@@ -1166,6 +1169,11 @@ public class AudioService extends IAudioService.Stub
 
     private final boolean mMonitorRotation;
 
+    // Four-speaker panel orientation (proposed rotation 0..3), updated on
+    // the mAudioHandler thread via AudioOrientationEventListener.
+    private AudioOrientationEventListener mOrientationListener;
+    private int mDeviceRotation = 0;
+
     private boolean mDockAudioMediaEnabled = true;
 
     /**
@@ -1476,12 +1484,18 @@ public class AudioService extends IAudioService.Stub
             if (displayState == Display.STATE_ON) {
                 if (mMonitorRotation) {
                     RotationHelper.enable();
+                    if (mOrientationListener != null) {
+                        mOrientationListener.enable();
+                    }
                 }
                 AudioSystem.setParameters("screen_state=on");
             } else {
                 if (mMonitorRotation) {
                     //reduce wakeups (save current) by only listening when display is on
                     RotationHelper.disable();
+                    if (mOrientationListener != null) {
+                        mOrientationListener.disable();
+                    }
                 }
                 AudioSystem.setParameters("screen_state=off");
             }
@@ -2003,6 +2017,10 @@ public class AudioService extends IAudioService.Stub
             RotationHelper.init(mContext, mAudioHandler,
                     rotation -> onRotationUpdate(rotation),
                     foldState -> onFoldStateUpdate(foldState));
+            mOrientationListener = new AudioOrientationEventListener(mContext, mAudioHandler,
+                    Surface.ROTATION_0, proposed -> onProposedRotationChanged(proposed));
+            mOrientationListener.enable();
+            setRotationForAudioSystem();
         }
 
         intentFilter.addAction(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION);
@@ -2177,6 +2195,39 @@ public class AudioService extends IAudioService.Stub
                 /*obj*/ foldStateParameter, /*delay*/ 0);
     }
 
+    //---------------------------------------------------------------
+    // panel orientation updates coming from AudioOrientationEventListener
+    // (proposed rotation, drives the four-speaker CH_BAL mapping in the
+    // HAL via the "gsensor_rotation" parameter; distinct from the
+    // display "rotation" parameter handled by onRotationUpdate above)
+    void onProposedRotationChanged(int proposedRotation) {
+        if (mDeviceRotation != proposedRotation) {
+            mDeviceRotation = proposedRotation;
+            sendMsg(mAudioHandler, MSG_GSENSOR_ROTATION_UPDATE, SENDMSG_REPLACE,
+                    /*arg1*/ 0, /*arg2*/ 0, /*obj*/ null, /*delay*/ 0);
+        }
+    }
+
+    private void setRotationForAudioSystem() {
+        switch (mDeviceRotation) {
+            case 0:
+                AudioSystem.setParameters("gsensor_rotation=270");
+                break;
+            case 1:
+                AudioSystem.setParameters("gsensor_rotation=0");
+                break;
+            case 2:
+                AudioSystem.setParameters("gsensor_rotation=90");
+                break;
+            case 3:
+                AudioSystem.setParameters("gsensor_rotation=180");
+                break;
+            default:
+                Log.w(TAG, "Unexpected proposed rotation: " + mDeviceRotation);
+                break;
+        }
+    }
+
     //-----------------------------------------------------------------
     // Communicate to PlayackActivityMonitor whether to log or not
     // the sound FX activity (useful for removing touch sounds in the activity logs)
@@ -2286,6 +2337,10 @@ public class AudioService extends IAudioService.Stub
         // Note that we only execute this when the media server
         // process restarts after a crash, not the first time it is started.
         AudioSystem.setParameters("restarting=true");
+
+        if (mMonitorRotation) {
+            setRotationForAudioSystem();
+        }
 
         readAndSetLowRamDevice();
 
@@ -12100,6 +12155,10 @@ public class AudioService extends IAudioService.Stub
                     mAudioSystem.setParameters((String) msg.obj);
                     break;
 
+                case MSG_GSENSOR_ROTATION_UPDATE:
+                    setRotationForAudioSystem();
+                    break;
+
                 case MSG_NO_LOG_FOR_PLAYER_I:
                     mPlaybackMonitor.ignorePlayerIId(msg.arg1);
                     break;
@@ -12365,12 +12424,18 @@ public class AudioService extends IAudioService.Stub
             } else if (action.equals(Intent.ACTION_SCREEN_ON)) {
                 if (mMonitorRotation) {
                     RotationHelper.enable();
+                    if (mOrientationListener != null) {
+                        mOrientationListener.enable();
+                    }
                 }
                 AudioSystem.setParameters("screen_state=on");
             } else if (action.equals(Intent.ACTION_SCREEN_OFF)) {
                 if (mMonitorRotation) {
                     //reduce wakeups (save current) by only listening when display is on
                     RotationHelper.disable();
+                    if (mOrientationListener != null) {
+                        mOrientationListener.disable();
+                    }
                 }
                 AudioSystem.setParameters("screen_state=off");
             } else if (action.equals(Intent.ACTION_CONFIGURATION_CHANGED)) {
