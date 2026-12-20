@@ -1169,6 +1169,12 @@ public class AudioService extends IAudioService.Stub
 
     private final boolean mMonitorRotation;
 
+    // TB-J716F only (opt-in via ro.audio.gsensor_rotation, set by the
+    // p11_pro_plus device tree): forward proposed panel rotation to the
+    // HAL as gsensor_rotation= for the four-speaker CH_BAL mapping.
+    // Inert on every other device (listener never created).
+    private final boolean mMonitorGsensorRotation;
+
     // Four-speaker panel orientation (proposed rotation 0..3), updated on
     // the mAudioHandler thread via AudioOrientationEventListener.
     private AudioOrientationEventListener mOrientationListener;
@@ -1821,6 +1827,8 @@ public class AudioService extends IAudioService.Stub
         }
 
         mMonitorRotation = SystemProperties.getBoolean("ro.audio.monitorRotation", false);
+        mMonitorGsensorRotation =
+                SystemProperties.getBoolean("ro.audio.gsensor_rotation", false);
 
         mHasSpatializerEffect = SystemProperties.getBoolean("ro.audio.spatializer_enabled", false);
 
@@ -2017,10 +2025,13 @@ public class AudioService extends IAudioService.Stub
             RotationHelper.init(mContext, mAudioHandler,
                     rotation -> onRotationUpdate(rotation),
                     foldState -> onFoldStateUpdate(foldState));
-            mOrientationListener = new AudioOrientationEventListener(mContext, mAudioHandler,
-                    Surface.ROTATION_0, proposed -> onProposedRotationChanged(proposed));
-            mOrientationListener.enable();
-            setRotationForAudioSystem();
+            if (mMonitorGsensorRotation) {
+                mOrientationListener = new AudioOrientationEventListener(mContext,
+                        mAudioHandler, Surface.ROTATION_0,
+                        proposed -> onProposedRotationChanged(proposed));
+                mOrientationListener.enable();
+                setRotationForAudioSystem();
+            }
         }
 
         intentFilter.addAction(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION);
@@ -2338,7 +2349,7 @@ public class AudioService extends IAudioService.Stub
         // process restarts after a crash, not the first time it is started.
         AudioSystem.setParameters("restarting=true");
 
-        if (mMonitorRotation) {
+        if (mMonitorRotation && mMonitorGsensorRotation) {
             setRotationForAudioSystem();
         }
 
